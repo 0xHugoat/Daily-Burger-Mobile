@@ -1,98 +1,93 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useState } from 'react';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
+import { CardRow, ManagerCard } from '@/components/manager/card';
+import { ManagerScreen } from '@/components/manager/manager-screen';
+import { RecordEditor, type EditorField } from '@/components/manager/record-editor';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { useAirtableRecords } from '@/hooks/use-airtable-records';
+import { createRecord, deleteRecord, updateRecord } from '@/lib/airtable';
+import { cleanText, dateValue, display, TABLES, todayFr, type MenuFields } from '@/lib/daily-burger';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
+const fields: EditorField[] = [
+  { key: 'Date', label: 'Date (jj/mm/aaaa)', kind: 'text', placeholder: '10/12/2026' },
+  { key: 'Nom_Burger_A', label: 'Burger A — nom', kind: 'text' },
+  { key: 'Description_A', label: 'Burger A — description', kind: 'multiline' },
+  { key: 'Image_A', label: 'Burger A — URL de l’image', kind: 'url' },
+  { key: 'Nom_Burger_B', label: 'Burger B — nom', kind: 'text' },
+  { key: 'Description_B', label: 'Burger B — description', kind: 'multiline' },
+  { key: 'Image_B', label: 'Burger B — URL de l’image', kind: 'url' },
+];
+
+function toValues(record?: MenuFields): Record<string, string> {
+  if (!record) {
+    const empty = Object.fromEntries(fields.map((field) => [field.key, '']));
+    return { ...empty, Date: todayFr() };
   }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
-  return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
-  );
+  return Object.fromEntries(fields.map((field) => [field.key, display(record[field.key as keyof MenuFields])]));
 }
 
-export default function HomeScreen() {
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
+export default function MenusScreen() {
+  const { records, loading, refreshing, error, refresh } = useAirtableRecords<MenuFields>(TABLES.menus);
+  const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string> } | null>(
+    null,
+  );
+  const editingId = editing?.id ?? null;
 
-        <ThemedText type="code" style={styles.code}>
-          get started
+  const menus = [...records].sort((a, b) => dateValue(b.fields.Date) - dateValue(a.fields.Date));
+
+  return (
+    <ManagerScreen
+      title="Menus"
+      subtitle="Les burgers du jour, enregistrés dans Airtable."
+      addLabel="+ Menu"
+      onAdd={() => setEditing({ id: null, values: toValues() })}
+      loading={loading}
+      refreshing={refreshing}
+      onRefresh={refresh}
+      error={error}>
+      {menus.length === 0 ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          Aucun menu enregistré.
         </ThemedText>
+      ) : null}
 
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
+      {menus.map((record) => (
+        <ManagerCard
+          key={record.id}
+          onPress={() => setEditing({ id: record.id, values: toValues(record.fields) })}>
+          <ThemedText type="smallBold">{display(record.fields.Date) || 'Sans date'}</ThemedText>
+          <CardRow label="Burger A" value={display(record.fields.Nom_Burger_A) || '—'} />
+          <CardRow label="Burger B" value={display(record.fields.Nom_Burger_B) || '—'} />
+        </ManagerCard>
+      ))}
 
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+      <RecordEditor
+        visible={editing !== null}
+        title={editingId ? 'Modifier le menu' : 'Nouveau menu'}
+        fields={fields}
+        initialValues={editing?.values ?? {}}
+        onClose={() => setEditing(null)}
+        onSave={async (values) => {
+          const payload = Object.fromEntries(
+            fields.map((field) => [field.key, cleanText(values[field.key])]),
+          ) as MenuFields;
+
+          if (editingId) await updateRecord<MenuFields>(TABLES.menus, editingId, payload);
+          else await createRecord<MenuFields>(TABLES.menus, payload);
+
+          setEditing(null);
+          await refresh();
+        }}
+        onDelete={
+          editingId
+            ? async () => {
+                await deleteRecord(TABLES.menus, editingId);
+                setEditing(null);
+                await refresh();
+              }
+            : undefined
+        }
+      />
+    </ManagerScreen>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
-});
